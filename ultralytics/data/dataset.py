@@ -813,7 +813,7 @@ class YOLOMultiModalImageDataset(YOLODataset):
 
         # 如果指定路径不存在，尝试常见的文件扩展名（包含npy/npz特征文件）
         if not x_path.exists():
-            common_extensions = ['.npy', '.npz', '.png', '.jpg', '.jpeg', '.tiff', '.tif', '.bmp']
+            common_extensions = ['.npy', '.npz', '.mat', '.hdr', '.raw', '.img', '.png', '.jpg', '.jpeg', '.tiff', '.tif', '.bmp']
             for ext in common_extensions:
                 test_path = x_dir / (rgb_path.stem + ext)
                 if test_path.exists():
@@ -858,6 +858,52 @@ class YOLOMultiModalImageDataset(YOLODataset):
                         )
 
                 x_img = npz_file[selected_key]
+        elif x_path.suffix.lower() in ['.mat']:
+            try:
+                from scipy.io import loadmat
+            except Exception as e:
+                raise ImportError("读取 .mat 需要 scipy，请先安装 scipy") from e
+
+            mat_data = loadmat(str(x_path))
+            skip_keys = {"__header__", "__version__", "__globals__"}
+            candidate_keys = [k for k in mat_data.keys() if k not in skip_keys]
+            if not candidate_keys:
+                raise ValueError(f".mat 文件中未找到有效变量: {x_path}")
+
+            selected_key = None
+            for key in candidate_keys:
+                arr = np.asarray(mat_data[key])
+                if arr.ndim == 3:
+                    selected_key = key
+                    break
+            if selected_key is None:
+                selected_key = max(candidate_keys, key=lambda k: np.asarray(mat_data[k]).size)
+            x_img = np.asarray(mat_data[selected_key])
+
+        elif x_path.suffix.lower() in ['.hdr', '.raw', '.img']:
+            try:
+                from spectral import io as spectral_io
+            except Exception as e:
+                raise ImportError("读取 ENVI(.hdr/.raw/.img) 需要 spectral，请先安装 spectral") from e
+
+            suffix = x_path.suffix.lower()
+            if suffix == '.hdr':
+                hdr_path = x_path
+                raw_candidate = x_path.with_suffix('.raw')
+                img_candidate = x_path.with_suffix('.img')
+                data_path = raw_candidate if raw_candidate.exists() else img_candidate
+            else:
+                data_path = x_path
+                hdr_path = x_path.with_suffix('.hdr')
+
+            if not hdr_path.exists():
+                raise FileNotFoundError(f"ENVI头文件不存在: {hdr_path}")
+            if suffix != '.hdr' and not data_path.exists():
+                raise FileNotFoundError(f"ENVI数据文件不存在: {data_path}")
+
+            envi_ds = spectral_io.envi.open(str(hdr_path), str(data_path) if data_path.exists() else None)
+            x_img = np.asarray(envi_ds.load())
+
         elif x_path.suffix.lower() in ['.tiff', '.tif']:
             # TIFF文件（常用于深度图）
             x_img = cv2.imread(str(x_path), cv2.IMREAD_UNCHANGED)
